@@ -1,0 +1,106 @@
+"""Classifiers, escalation detection, routing and emerging-issue alerts."""
+from __future__ import annotations
+
+import re
+
+import numpy as np
+import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import FeatureUnion, make_pipeline
+from sklearn.svm import LinearSVC
+
+
+def text_features():
+    # word n-grams for meaning + char n-grams for robustness to typos
+    return FeatureUnion([
+        ("word", TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True)),
+        ("char", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=3, sublinear_tf=True, max_features=60_000)),
+    ])
+
+
+def train_classifier(texts, labels):
+    return make_pipeline(text_features(), CalibratedClassifierCV(LinearSVC(C=0.5), cv=3)).fit(texts, labels)
+
+
+# High-recall safety net: escalations are rare and costly to miss, so a lexicon
+# check runs alongside the model and either one can raise the flag.
+LEXICON = {
+    "fraud": r"did ?n.?t make|without (my )?permission|unauthori[sz]ed|scam|fraud|stolen",
+    "elder_abuse": r"elderly|caregiver|dementia|grand(mother|father)|\b[7-9]\d year old|pressured to sign",
+    "discrimination": r"accent|hijab|race|racis|disabilit(y|ies) .*(refus|denied)|denied service|treated me differently",
+    "hardship": r"lost my job|cancer|divorce|can.?t afford|payment break|nothing for food|on disability",
+}
+
+
+def lexicon_flags(text: str) -> set[str]:
+    t = text.lower()
+    return {k for k, rx in LEXICON.items() if re.search(rx, t)}
+
+
+def train_escalation(texts, labels):
+    return make_pipeline(text_features(), LogisticRegression(max_iter=3000, C=4.0, class_weight="balanced")).fit(texts, labels)
+
+
+def predict_escalation(model, texts: pd.Series, threshold: float = 0.35) -> list[str]:
+    proba = model.predict_proba(texts)
+    classes = list(model.classes_)
+    out = []
+    for t, p in zip(texts, proba):
+        scores = {c: v for c, v in zip(classes, p) if c != "none"}
+        best = max(scores, key=scores.get)
+        lex = lexicon_flags(t)
+        if scores[best] >= threshold:
+            out.append(best)
+        elif lex:
+            out.append(sorted(lex)[0])
+        else:
+            out.append("none")
+    return out
+
+
+def escalation_review_band(model, texts: pd.Series, low: float = 0.08, high: float = 0.35) -> np.ndarray:
+    """Complaints the model is unsure about (some escalation probability, below the flag threshold)
+    go to a specialist for a 30-second check instead of the normal queue."""
+    p = model.predict_proba(texts)
+    none_idx = list(model.classes_).index("none")
+    best = np.delete(p, none_idx, axis=1).max(1)
+    return (best >= low) & (best < high)
+
+
+ROUTES = {"fraud": "Fraud Operations (same day)", "elder_abuse": "Vulnerable Clients Team (same day)",
+          "discrimination": "Ombuds / Compliance (24h)", "hardship": "Financial Hardship Team (48h)"}
+
+
+def route(product: str, product_conf: float, escalation: str, min_conf: float = 0.6) -> str:
+    if escalation != "none":
+        return ROUTES[escalation]
+    if product_conf < min_conf:
+        return "Human triage queue"
+    return f"{product.replace('_', ' ').title()} Complaints"
+
+
+def emerging_issues(df: pd.DataFrame, key: list[str], z: float = 4.0, min_count: int = 20, window: int = 8,
+                    from_week: int | None = None) -> pd.DataFrame:
+    """Run weekly, as a complaints team would: compare each week's volume per (product, issue)
+    with the trailing `window` weeks and alert on large positive deviations.
+    A series that has alerted is not re-alerted while it stays elevated."""
+    counts = df.groupby(["week"] + key).size().unstack(key, fill_value=0).sort_index()
+    alerts, active = [], set()
+    for w in counts.index:
+        if from_week is not None and w < from_week:
+            continue
+        hist = counts.loc[(counts.index < w) & (counts.index >= w - window)]
+        if len(hist) < 4:
+            continue
+        mean, std = hist.mean(), hist.std().clip(lower=np.sqrt(hist.mean().clip(lower=1)))  # Poisson floor on noise
+        zs = (counts.loc[w] - mean) / std
+        for col, score in zs.items():
+            if score >= z and counts.loc[w, col] >= min_count and col not in active:
+                alerts.append({"week": int(w), "series": " / ".join(col) if isinstance(col, tuple) else col,
+                               "count": int(counts.loc[w, col]), "baseline": round(float(mean[col]), 1), "z_score": round(float(score), 1)})
+                active.add(col)
+            elif score < z / 2:
+                active.discard(col)
+    return pd.DataFrame(alerts)
