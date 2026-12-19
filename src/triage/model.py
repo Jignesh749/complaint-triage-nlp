@@ -11,6 +11,15 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion, make_pipeline
 from sklearn.svm import LinearSVC
 
+# scikit-learn 1.10 replaced LogisticRegression's inverse strength `C` with `alpha` (alpha = 1 / C, same fit)
+# and deprecated `C` for removal in 1.14. Pick whichever the installed version understands.
+_LR_HAS_ALPHA = "alpha" in LogisticRegression().get_params()
+
+
+def logistic_regression(C: float = 1.0, **kwargs) -> LogisticRegression:
+    """LogisticRegression with regularisation given as the familiar `C`, on any scikit-learn >= 1.3."""
+    return LogisticRegression(alpha=1.0 / C, **kwargs) if _LR_HAS_ALPHA else LogisticRegression(C=C, **kwargs)
+
 
 def text_features():
     # word n-grams for meaning + char n-grams for robustness to typos
@@ -21,7 +30,7 @@ def text_features():
 
 
 def train_classifier(texts, labels):
-    return make_pipeline(text_features(), CalibratedClassifierCV(LinearSVC(C=0.5), cv=3)).fit(texts, labels)
+    return make_pipeline(text_features(), CalibratedClassifierCV(LinearSVC(C=0.5, dual="auto"), cv=3)).fit(texts, labels)
 
 
 # High-recall safety net: escalations are rare and costly to miss, so a lexicon
@@ -40,7 +49,7 @@ def lexicon_flags(text: str) -> set[str]:
 
 
 def train_escalation(texts, labels):
-    return make_pipeline(text_features(), LogisticRegression(max_iter=3000, C=4.0, class_weight="balanced")).fit(texts, labels)
+    return make_pipeline(text_features(), logistic_regression(C=4.0, max_iter=3000, class_weight="balanced")).fit(texts, labels)
 
 
 def predict_escalation(model, texts: pd.Series, threshold: float = 0.35) -> list[str]:

@@ -39,3 +39,14 @@ def test_emerging_issue_detector_finds_spike():
     rows += [{"week": 12, "product": "app", "issue": "access"} for _ in range(80)]
     alerts = emerging_issues(pd.DataFrame(rows), ["product", "issue"])
     assert list(alerts.week) == [12]
+
+
+def test_logistic_regression_helper_matches_C_semantics():
+    from sklearn.linear_model import LogisticRegression
+
+    from triage.model import logistic_regression
+    params = logistic_regression(C=4.0).get_params()
+    if "alpha" in LogisticRegression().get_params():
+        assert params["alpha"] == 0.25
+    else:
+        assert params["C"] == 4.0
