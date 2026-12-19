@@ -10,8 +10,8 @@ import pandas as pd
 from sklearn.metrics import classification_report, f1_score
 
 from .data import PRODUCTS, generate
-from .model import (emerging_issues, escalation_review_band, lexicon_flags, predict_escalation, route, train_classifier,
-                    train_escalation)
+from .model import (emerging_issues, escalation_review_band, expected_calibration_error, lexicon_flags,
+                    predict_escalation, route, select_calibration, train_classifier, train_escalation)
 
 
 def keyword_product(text: str) -> str:
@@ -38,8 +38,13 @@ def main(argv=None):
     df = generate(a.n)
     train, test = df[df.week < 18], df[df.week >= 18].reset_index(drop=True)
 
-    prod = train_classifier(train.text, train["product"])
-    issue = train_classifier(train.text, train["issue"])
+    # calibration method chosen per target on the last 4 training weeks, never on the test period
+    calibration = {}
+    for target in ("product", "issue"):
+        best, losses = select_calibration(train.text, train[target], train.week)
+        calibration[target] = {"chosen": best, "validation_log_loss": losses}
+    prod = train_classifier(train.text, train["product"], method=calibration["product"]["chosen"])
+    issue = train_classifier(train.text, train["issue"], method=calibration["issue"]["chosen"])
     esc = train_escalation(train.text, train.escalation)
 
     p_proba = prod.predict_proba(test.text)
@@ -67,6 +72,25 @@ def main(argv=None):
 
     routes = [route(p, c, e) for p, c, e in zip(p_pred, p_conf, e_pred)]
     auto = np.array([r != "Human triage queue" for r in routes])
+
+    # does "confidence 0.6" mean 60% likely correct? Compare with the old default (sigmoid) on the test weeks.
+    from sklearn.metrics import log_loss
+
+    def calib_scores(proba, classes, y):
+        pred = classes[proba.argmax(1)]
+        return {"ece": round(expected_calibration_error(proba.max(1), pred == y.to_numpy()), 3),
+                "log_loss": round(float(log_loss(y, proba, labels=classes)), 3)}
+    calibration["product"]["test"] = calib_scores(p_proba, prod.classes_, test["product"])
+    if calibration["product"]["chosen"] != "sigmoid":
+        base = train_classifier(train.text, train["product"], method="sigmoid")
+        b_proba = base.predict_proba(test.text)
+        b_pred = base.classes_[b_proba.argmax(1)]
+        b_auto = np.array([route(p, c, e) != "Human triage queue" for p, c, e in zip(b_pred, b_proba.max(1), e_pred)])
+        b_ok = b_pred == test["product"].to_numpy()
+        calibration["product"]["sigmoid_baseline_test"] = {
+            **calib_scores(b_proba, base.classes_, test["product"]),
+            "auto_routed_pct": round(float(b_auto.mean()), 3),
+            "auto_routed_product_accuracy": round(float(b_ok[b_auto].mean()), 3)}
     report = {
         "train_complaints": len(train), "test_complaints": len(test),
         "product": {"keyword_baseline_accuracy": round(float(np.mean([keyword_product(t) == y for t, y in zip(test.text, test["product"])])), 3),
@@ -82,6 +106,7 @@ def main(argv=None):
         "routing": {"auto_routed_pct": round(float(auto.mean()), 3),
                     "auto_routed_product_accuracy": round(float((p_pred[auto] == test["product"].to_numpy()[auto]).mean()), 3)},
     }
+    report["calibration"] = calibration
     # weekly monitoring over the full history, using model predictions for the test weeks
     monitored = pd.concat([train, test.assign(product=p_pred, issue=i_pred)])
     alerts = emerging_issues(monitored, ["product", "issue"], from_week=8)

@@ -50,3 +50,26 @@ def test_logistic_regression_helper_matches_C_semantics():
         assert params["alpha"] == 0.25
     else:
         assert params["C"] == 4.0
+
+
+def test_expected_calibration_error():
+    from triage.model import expected_calibration_error
+    assert expected_calibration_error([0.9] * 10, [1] * 9 + [0]) < 1e-9
+    assert abs(expected_calibration_error([0.9] * 10, [1] * 5 + [0] * 5) - 0.4) < 1e-9
+
+
+def test_calibration_selected_on_training_weeks_only():
+    from triage.model import CALIBRATION_METHODS, select_calibration
+    df = generate(2000)
+    tr = df[df.week < 18]
+    best, losses = select_calibration(tr.text, tr["product"], tr.week)
+    assert set(losses) == set(CALIBRATION_METHODS) and best == min(losses, key=losses.get)
+    assert all(0 < v < 5 for v in losses.values())
+
+
+def test_temperature_scaling_detected_on_new_scikit_learn():
+    import sklearn
+
+    from triage.model import CALIBRATION_METHODS
+    major, minor = (int(x) for x in sklearn.__version__.split(".")[:2])
+    assert ("temperature" in CALIBRATION_METHODS) == ((major, minor) >= (1, 8))

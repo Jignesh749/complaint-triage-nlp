@@ -29,8 +29,44 @@ def text_features():
     ])
 
 
-def train_classifier(texts, labels):
-    return make_pipeline(text_features(), CalibratedClassifierCV(LinearSVC(C=0.5, dual="auto"), cv=3)).fit(texts, labels)
+# Temperature scaling (one shared softmax temperature, multiclass-native) arrived in scikit-learn 1.8;
+# sigmoid and isotonic are one-vs-rest fits renormalised afterwards.
+def _supports_temperature() -> bool:
+    try:
+        return any("temperature" in getattr(c, "options", ()) for c in CalibratedClassifierCV._parameter_constraints["method"])
+    except (AttributeError, KeyError, TypeError):
+        return False
+
+
+CALIBRATION_METHODS = ("sigmoid", "isotonic") + (("temperature",) if _supports_temperature() else ())
+
+
+def train_classifier(texts, labels, method: str = "sigmoid"):
+    clf = CalibratedClassifierCV(LinearSVC(C=0.5, dual="auto"), cv=3, method=method)
+    return make_pipeline(text_features(), clf).fit(texts, labels)
+
+
+def expected_calibration_error(confidence, correct, bins: int = 10) -> float:
+    """Top-label ECE: bin by predicted confidence, average |accuracy - confidence| weighted by bin size."""
+    confidence, correct = np.asarray(confidence, float), np.asarray(correct, float)
+    edges = np.linspace(0, 1, bins + 1)
+    idx = np.clip(np.digitize(confidence, edges[1:-1], right=True), 0, bins - 1)
+    return float(sum((idx == b).mean() * abs(correct[idx == b].mean() - confidence[idx == b].mean())
+                     for b in range(bins) if (idx == b).any()))
+
+
+def select_calibration(texts: pd.Series, labels: pd.Series, weeks: pd.Series, val_weeks: int = 4,
+                       methods=CALIBRATION_METHODS) -> tuple[str, dict[str, float]]:
+    """Choose the calibration method by log loss on the most recent `val_weeks` of training data
+    (a time split, so the choice never sees the test period). Returns (best method, log loss per method)."""
+    from sklearn.metrics import log_loss
+    cut = weeks.max() - val_weeks + 1
+    fit, val = weeks < cut, weeks >= cut
+    losses = {}
+    for m in methods:
+        model = train_classifier(texts[fit], labels[fit], method=m)
+        losses[m] = round(float(log_loss(labels[val], model.predict_proba(texts[val]), labels=model.classes_)), 4)
+    return min(losses, key=losses.get), losses
 
 
 # High-recall safety net: escalations are rare and costly to miss, so a lexicon

@@ -11,7 +11,7 @@ Canadian banks must follow the FCAC complaint-handling rules, and regulators exp
 | Component | Detail |
 |---|---|
 | Data | 12,450 synthetic complaints over 26 weeks in varied customer voice, with typos, unrelated product mentions, 4% inconsistent issue labels (as with real agent coding), **escalation wording that changes over time**, and an app outage after a release in weeks 23–25 |
-| Product / issue | TF-IDF word + character n-grams (robust to typos) → calibrated linear SVM |
+| Product / issue | TF-IDF word + character n-grams (robust to typos) → linear SVM, calibrated with sigmoid, isotonic or temperature scaling, whichever has the lowest log loss on the last 4 training weeks |
 | Escalations | Class-weighted logistic regression **plus** a high-recall lexicon safety net; either can raise the flag. Uncertain cases go to a specialist review band |
 | Routing | Escalation → specialist team with SLA; product confidence < 0.6 → human triage; otherwise the product complaints team |
 | Emerging issues | Weekly z-score monitor on (product, issue) volumes vs the trailing 8 weeks, with a Poisson noise floor and no repeat alerts while a series stays elevated |
@@ -22,8 +22,20 @@ Canadian banks must follow the FCAC complaint-handling rules, and regulators exp
 |---|---|
 | Product: keyword baseline → model accuracy | 0.73 → **0.81** |
 | Issue accuracy / macro-F1 | **0.97 / 0.97** (label noise caps this at ~0.96–0.97) |
-| Auto-routed without a human | 76%, at 95% product accuracy |
+| Auto-routed without a human | 75%, at 95.5% product accuracy |
 | Escalation precision | 1.00 (no false alarms to specialist teams) |
+
+### Calibration: does "60% confident" mean 60% likely to be right?
+
+Routing sends a complaint to a human when product confidence is below 0.6, so that number has to be an honest probability. The calibration method is picked on weeks 14–17 of the training data (never on the test weeks):
+
+| Calibration (product model) | Validation log loss | Test log loss | Test ECE |
+|---|---|---|---|
+| Sigmoid (Platt, one-vs-rest), the previous default | 0.578 | 0.548 | 0.088 |
+| Isotonic (one-vs-rest) | 0.569 | – | – |
+| **Temperature scaling (one softmax temperature), chosen** | **0.532** | **0.508** | **0.050** |
+
+Temperature scaling cuts the expected calibration error (ECE, the average gap between stated confidence and actual accuracy) by about 40%. Accuracy is unchanged (0.81), and the 0.6 threshold now sends 75% of complaints straight through at 95.5% accuracy, against 76% at 95.0% with sigmoid. For the issue model sigmoid still wins on validation (0.217 vs 0.219), so it stays. Temperature scaling needs scikit-learn ≥ 1.8; on older versions the selector picks between sigmoid and isotonic.
 
 **The key finding: escalation wording drifts.** From week 18, half of fraud, elder-abuse, discrimination and hardship complaints use wording never seen in training ("money vanished after a fake CRA phone call", "my nan's new 'friend' is now on her account"):
 
@@ -52,6 +64,10 @@ complaint-triage-nlp --n 12000 --out reports     # writes reports/routed_queue.c
 pytest -q
 ```
 
+## Compatibility
+
+CI runs Python 3.10 and 3.12 on the latest libraries, plus Python 3.10 on the oldest supported versions (scikit-learn 1.3.2, pandas 2.0.3). scikit-learn `FutureWarning`s fail the tests, so deprecations such as 1.10's switch from `LogisticRegression(C=...)` to `alpha` are fixed before the removal release.
+
 ## Tech
 
-Python · scikit-learn (TF-IDF word/char n-grams, LinearSVC + calibration, logistic regression) · regex safety lexicon · time-split evaluation · weekly drift simulation · pytest · GitHub Actions
+Python · scikit-learn (TF-IDF word/char n-grams, LinearSVC + sigmoid/isotonic/temperature calibration, logistic regression) · regex safety lexicon · time-split evaluation · weekly drift simulation · pytest · GitHub Actions
