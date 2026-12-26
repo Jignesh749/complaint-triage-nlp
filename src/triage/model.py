@@ -151,3 +151,45 @@ def emerging_issues(df: pd.DataFrame, key: list[str], z: float = 4.0, min_count:
             elif score < z / 2:
                 active.discard(col)
     return pd.DataFrame(alerts)
+
+
+def wilson_interval(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for k successes in n trials. Stays inside [0, 1] and is honest for the small weekly
+    counts of rare escalation types, where the normal approximation breaks down."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return float(max(0.0, centre - half)), float(min(1.0, centre + half))
+
+
+def recall_by_type(y_true, y_pred) -> dict[str, dict]:
+    """Recall per escalation type. `flagged` counts a case as caught if it reached any specialist team;
+    `right_team` only if it reached the team for its own type (a fraud case sent to Hardship is still delayed)."""
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    out = {}
+    for t in ROUTES:
+        mask = y_true == t
+        n = int(mask.sum())
+        flagged = int((y_pred[mask] != "none").sum())
+        right = int((y_pred[mask] == t).sum())
+        lo, hi = wilson_interval(flagged, n)
+        out[t] = {"support": n, "flagged": flagged, "recall": round(flagged / n, 3) if n else None,
+                  "ci95": [round(lo, 3), round(hi, 3)], "right_team_recall": round(right / n, 3) if n else None}
+    return out
+
+
+def recall_kpi_alerts(weekly: list[dict], floor: float = 0.8, min_support: int = 5) -> list[dict]:
+    """Weekly KPI check on recall per escalation type.
+    `breach`: even the upper end of the 95% Wilson interval is below the floor, so recall is confidently too low.
+    `watch`: the point estimate is below the floor but the interval still covers it (too few cases to be sure).
+    Weeks with fewer than `min_support` cases of a type are skipped rather than alerting on noise."""
+    alerts = []
+    for row in weekly:
+        for t, s in row["by_type"].items():
+            if s["support"] < min_support or s["recall"] >= floor:
+                continue
+            alerts.append({"week": row["week"], "type": t, "support": s["support"], "recall": s["recall"],
+                           "ci95": s["ci95"], "level": "breach" if s["ci95"][1] < floor else "watch"})
+    return alerts

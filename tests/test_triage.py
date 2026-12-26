@@ -84,3 +84,28 @@ def test_classifier_fits_on_a_slice_without_index_zero():
     for m in CALIBRATION_METHODS:
         model = train_classifier(tr.text, tr["product"], method=m)
         assert set(model.predict(tr.text[:20])) <= set(tr["product"])
+
+
+def test_wilson_interval_is_bounded_and_covers_point():
+    from triage.model import wilson_interval
+    lo, hi = wilson_interval(0, 6)
+    assert lo == 0.0 and 0.3 < hi < 0.5
+    lo, hi = wilson_interval(9, 10)
+    assert lo < 0.9 < hi <= 1.0
+    assert wilson_interval(0, 0) == (0.0, 1.0)
+
+
+def test_recall_kpi_separates_breach_from_watch_and_skips_small_weeks():
+    from triage.model import recall_by_type, recall_kpi_alerts
+    y_true = ["fraud"] * 20 + ["hardship"] * 6 + ["elder_abuse"] * 3 + ["none"] * 10
+    y_pred = ["none"] * 15 + ["fraud"] * 5 + ["hardship"] * 4 + ["none"] * 2 + ["none"] * 3 + ["none"] * 10
+    by = recall_by_type(y_true, y_pred)
+    assert by["fraud"]["recall"] == 0.25 and by["hardship"]["recall"] == round(4 / 6, 3)
+    alerts = {a["type"]: a["level"] for a in recall_kpi_alerts([{"week": 1, "by_type": by}])}
+    assert alerts == {"fraud": "breach", "hardship": "watch"}   # elder_abuse: 3 cases, too few to judge
+
+
+def test_right_team_recall_counts_misrouted_escalations():
+    from triage.model import recall_by_type
+    by = recall_by_type(["fraud", "fraud"], ["hardship", "fraud"])
+    assert by["fraud"]["recall"] == 1.0 and by["fraud"]["right_team_recall"] == 0.5

@@ -11,7 +11,8 @@ from sklearn.metrics import classification_report, f1_score
 
 from .data import PRODUCTS, generate
 from .model import (emerging_issues, escalation_review_band, expected_calibration_error, lexicon_flags,
-                    predict_escalation, route, select_calibration, train_classifier, train_escalation)
+                    predict_escalation, recall_by_type, recall_kpi_alerts, route, select_calibration, train_classifier,
+                    train_escalation)
 
 
 def keyword_product(text: str) -> str:
@@ -62,13 +63,16 @@ def main(argv=None):
                    "review_band_size_pct": round(float(band.mean()), 3)}
 
     # weekly retraining: reviewed complaints from earlier weeks become training data
-    weekly = []
+    weekly, weekly_frozen = [], []
+    e_pred_arr = np.array(e_pred)
     for w in sorted(test.week.unique()):
         seen = df[df.week < w]
         m = train_escalation(seen.text, seen.escalation)
         wk = test[test.week == w]
         pred = predict_escalation(m, wk.text)
-        weekly.append({"week": int(w), **esc_scores(wk.escalation, pred)})
+        weekly.append({"week": int(w), **esc_scores(wk.escalation, pred), "by_type": recall_by_type(wk.escalation, pred)})
+        in_wk = (test.week == w).to_numpy()
+        weekly_frozen.append({"week": int(w), "by_type": recall_by_type(wk.escalation, e_pred_arr[in_wk])})
 
     routes = [route(p, c, e) for p, c, e in zip(p_pred, p_conf, e_pred)]
     auto = np.array([r != "Human triage queue" for r in routes])
@@ -114,6 +118,12 @@ def main(argv=None):
     report["escalation"]["note"] = "test weeks include escalation phrasings never seen in training"
     report["escalation"]["frozen_model_plus_review_band"] = report_band
     report["escalation"]["weekly_retraining"] = weekly
+    # recall per escalation type as a monitored KPI: an overall recall can look fine while one rare type collapses
+    report["escalation"]["by_type_frozen_model"] = recall_by_type(test.escalation, e_pred)
+    report["escalation"]["recall_kpi"] = {
+        "floor": 0.8, "min_weekly_support": 5,
+        "frozen_model_alerts": recall_kpi_alerts(weekly_frozen),
+        "weekly_retraining_alerts": recall_kpi_alerts(weekly)}
 
     out = Path(a.out)
     out.mkdir(exist_ok=True)
