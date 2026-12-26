@@ -47,7 +47,20 @@ Temperature scaling cuts the expected calibration error (ECE, the average gap be
 | Frozen model + specialist review band | 0.55 |
 | **Weekly retraining on reviewed complaints** | week 18: 0.43 → week 19: 0.85 → **weeks 20–25: 0.97–1.00** |
 
-A model trained once and left alone silently misses half of the new cases. A confidence band barely helps, because unseen wording gets almost no escalation probability. What works is the operating process: specialists confirm or correct each week's flags, and those labels retrain the model. Recall recovers within two weeks. Next steps would be sentence embeddings, so new wording lands near known meanings, and recall tracked per escalation type as a monitored KPI.
+A model trained once and left alone silently misses half of the new cases. A confidence band barely helps, because unseen wording gets almost no escalation probability. What works is the operating process: specialists confirm or correct each week's flags, and those labels retrain the model. Recall recovers within two weeks.
+
+**Recall per escalation type, monitored weekly.** An overall recall hides the rare types: in week 18 the overall figure is 0.43, but discrimination complaints are caught 1 time in 8. Each week the pipeline now reports recall per type with a 95% Wilson interval (honest for weekly counts of 4–40 cases) against a floor of 0.8. It raises a **breach** when even the top of the interval is below the floor, a **watch** when only the point estimate is, and skips type-weeks with fewer than 5 cases:
+
+| Frozen model, test weeks 18–25 | Fraud | Elder abuse | Discrimination | Hardship |
+|---|---|---|---|---|
+| Recall (95% CI) | 0.52 (0.45–0.59) | 0.55 (0.43–0.67) | 0.45 (0.33–0.58) | 0.47 (0.39–0.55) |
+
+| KPI alerts over weeks 18–25 | Breach | Watch | Weeks with a breach |
+|---|---|---|---|
+| Frozen model | 23 | 5 | every week, 18–25 |
+| Weekly retraining | 3 (fraud, discrimination, hardship) | 2 (week 19: elder abuse 0.75, hardship 0.74) | week 18 only |
+
+So the KPI does what a monitored metric should: it fires in the first week of the drift, names which teams are losing cases, and goes quiet once retraining has caught up. A next step would be sentence embeddings, so new wording lands near known meanings before any labels arrive.
 
 **Emerging-issue alerts**
 
@@ -66,8 +79,8 @@ pytest -q
 
 ## Compatibility
 
-CI runs Python 3.10 and 3.12 on the latest libraries, plus Python 3.10 on the oldest supported versions (scikit-learn 1.3.2, pandas 2.0.3). scikit-learn `FutureWarning`s fail the tests, so deprecations such as 1.10's switch from `LogisticRegression(C=...)` to `alpha` are fixed before the removal release.
+CI runs Python 3.10 and 3.12 on the latest libraries, plus Python 3.10 on the oldest supported versions (scikit-learn 1.3.2, pandas 2.0.3), and Python 3.12 on scikit-learn 1.9.1. That last job exists because temperature scaling in scikit-learn 1.8–1.9 looks up `y[0]` by label, which fails with `KeyError` on a pandas Series sliced by week; the classifiers are now fitted on plain arrays. scikit-learn `FutureWarning`s fail the tests, so deprecations such as 1.10's switch from `LogisticRegression(C=...)` to `alpha` are fixed before the removal release.
 
 ## Tech
 
-Python · scikit-learn (TF-IDF word/char n-grams, LinearSVC + sigmoid/isotonic/temperature calibration, logistic regression) · regex safety lexicon · time-split evaluation · weekly drift simulation · pytest · GitHub Actions
+Python · scikit-learn (TF-IDF word/char n-grams, LinearSVC + sigmoid/isotonic/temperature calibration, logistic regression) · regex safety lexicon · time-split evaluation · weekly drift simulation · per-type recall KPI with Wilson intervals · pytest · GitHub Actions
