@@ -13,8 +13,11 @@ jobs:
           - python-version: "3.10"
             pins: ""
           - python-version: "3.12"
+            # last release before the upstream temperature-scaling fix; guards the sliced-Series regression
+            pins: "'scikit-learn==1.9.1'"
+          - python-version: "3.12"
             pins: ""
-    name: py${{ matrix.python-version }} ${{ matrix.pins && 'oldest-deps' || 'latest' }}
+    name: py${{ matrix.python-version }} ${{ matrix.pins || 'latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

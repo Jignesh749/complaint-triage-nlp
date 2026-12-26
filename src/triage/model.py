@@ -43,7 +43,9 @@ CALIBRATION_METHODS = ("sigmoid", "isotonic") + (("temperature",) if _supports_t
 
 def train_classifier(texts, labels, method: str = "sigmoid"):
     clf = CalibratedClassifierCV(LinearSVC(C=0.5, dual="auto"), cv=3, method=method)
-    return make_pipeline(text_features(), clf).fit(texts, labels)
+    # Plain arrays, not Series: scikit-learn 1.8-1.9 temperature scaling reads `y[0]`, which is a label lookup on a
+    # pandas Series and raises KeyError whenever the slice does not contain index 0 (fixed upstream in 1.10).
+    return make_pipeline(text_features(), clf).fit(np.asarray(texts, dtype=object), np.asarray(labels))
 
 
 def expected_calibration_error(confidence, correct, bins: int = 10) -> float:

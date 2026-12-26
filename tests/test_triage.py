@@ -73,3 +73,14 @@ def test_temperature_scaling_detected_on_new_scikit_learn():
     from triage.model import CALIBRATION_METHODS
     major, minor = (int(x) for x in sklearn.__version__.split(".")[:2])
     assert ("temperature" in CALIBRATION_METHODS) == ((major, minor) >= (1, 8))
+
+
+def test_classifier_fits_on_a_slice_without_index_zero():
+    # regression: scikit-learn 1.8-1.9 temperature scaling indexed y[0] and failed on sliced Series
+    from triage.model import CALIBRATION_METHODS
+    df = generate(1500)
+    tr = df[df.week >= 5]
+    tr = tr.drop(index=0, errors="ignore")
+    for m in CALIBRATION_METHODS:
+        model = train_classifier(tr.text, tr["product"], method=m)
+        assert set(model.predict(tr.text[:20])) <= set(tr["product"])
